@@ -21,6 +21,8 @@
   let rec = null;
   let quiet = 0;
   let stopTimer = 0;
+  let restartTimer = 0;
+  let typing = false; // 音声認識が使えず、キーボードのマイクで入力してもらう状態
 
   // ---- 文章の整え ----
   const FILLERS = /(えーっとー*|えーとー*|えっとー*|ええとー*|あのー+|あのう|うーんと)[、。\s]*/g;
@@ -40,7 +42,7 @@
     mode = next;
     const listening = next === "listening";
     const done = next === "done";
-    $("title").textContent = listening ? "聞いています" : done ? "これでよいですか？" : "ボタンを押して、話してください";
+    $("title").textContent = listening ? "聞いています" : done ? (typing ? "下の白いところを押してください" : "これでよいですか？") : "ボタンを押して、話してください";
     $("talk").hidden = $("live").hidden = done;
     $("talk").classList.toggle("on", listening);
     $("talkLabel").textContent = listening ? "話し終わり" : "話す";
@@ -61,6 +63,7 @@
   // ---- 音声認識 ----
   // 機種によって連続認識の動きが違うため、短い認識を繰り返してつなぐ。
   function listen() {
+    restartTimer = 0;
     const r = new Recognition();
     rec = r;
     heard = "";
@@ -76,12 +79,9 @@
     };
     r.onerror = (e) => {
       if (rec !== r || e.error === "no-speech" || e.error === "aborted") return;
-      const denied = e.error === "not-allowed" || e.error === "service-not-allowed";
-      finish(denied
-        ? "マイクが使えません。\nスマホの設定で、マイクと音声入力を「許可」にしてください。"
-        : e.error === "network"
-          ? "インターネットにつながっていないようです。\nもう一度押してみてください。"
-          : "うまく聞き取れませんでした。\nもう一度押してみてください。");
+      // 途中まで聞き取れていれば、その文章を活かす。
+      if (saved || heard) finish();
+      else useKeyboard(e.error);
     };
     r.onend = () => {
       if (rec !== r) return;
@@ -89,23 +89,21 @@
       saved += tidy(heard);
       heard = "";
       if (mode !== "listening" || stopTimer || quiet >= MAX_QUIET) return finish();
-      listen();
+      // 続けて始めると失敗する機種があるため、少し間を置く。
+      restartTimer = setTimeout(listen, 250);
     };
     try {
       r.start();
-    } catch {
-      finish("うまく始められませんでした。\nもう一度押してみてください。");
+    } catch (e) {
+      if (saved) finish();
+      else useKeyboard(e.name);
     }
   }
 
   function begin() {
     window.speechSynthesis?.cancel();
-    if (!Recognition) {
-      note(/Android/.test(ua)
-        ? "この画面では声の入力が使えません。\n「Chrome」で開いてください。"
-        : "この画面では声の入力が使えません。\niPhoneは「Safari」、そのほかは「Chrome」で開いてください。");
-      return;
-    }
+    typing = false;
+    if (!Recognition) return useKeyboard("unsupported");
     note("");
     quiet = 0;
     show("listening");
@@ -113,8 +111,15 @@
     listen();
   }
 
+  // どの機種でも送れるように、キーボードのマイクを使う方法へ切り替える。
+  function useKeyboard(code) {
+    typing = true;
+    finish("キーボードのマイクの印を押すと、声で入力できます。\n（番号：" + code + (/ Line\//.test(ua) ? "・LINE" : "") + "）");
+  }
+
   function requestStop() {
     if (stopTimer) return;
+    if (restartTimer) return finish();
     $("title").textContent = "文字にしています";
     // 最後の言葉が届くのを待つ。終わりの合図が来ない機種では2.5秒で切り上げる。
     stopTimer = setTimeout(() => finish(), 2500);
@@ -124,6 +129,8 @@
   function finish(message) {
     clearTimeout(stopTimer);
     stopTimer = 0;
+    clearTimeout(restartTimer);
+    restartTimer = 0;
     const r = rec;
     rec = null;
     try { r?.abort(); } catch {}
@@ -132,7 +139,7 @@
     note(message || (saved ? "" : "声が聞こえませんでした。\nもう一度押して、話してください。"));
     $("text").value = saved;
     store(saved);
-    show(saved ? "done" : "ready");
+    show(saved || typing ? "done" : "ready");
     window.scrollTo(0, 0);
   }
 
@@ -152,7 +159,7 @@
 
   function textToSend() {
     const t = $("text").value.trim();
-    if (!t) note("文章がありません。\n「続きを話す」を押してください。");
+    if (!t) note(typing ? "文章がありません。\n下の白いところを押して入力してください。" : "文章がありません。\n「続きを話す」を押してください。");
     return t;
   }
 
@@ -192,6 +199,7 @@
     if (!confirm("文章を消して、はじめからやり直しますか？")) return;
     window.speechSynthesis?.cancel();
     saved = "";
+    typing = false;
     store("");
     note("");
     show("ready");
